@@ -451,6 +451,53 @@ mod tests {
     }
 
     #[test]
+    fn rejects_marker_whose_denom_parses_as_account_address_upper_case() {
+        let mut ctx = TestCtx::new();
+        seed_pending(&mut ctx, None);
+
+        let address_shaped_denom = ctx
+            .deps
+            .api
+            .addr_make("address-shaped-denom")
+            .to_string()
+            .to_uppercase();
+        let contributor = ctx.contributor.to_string();
+        let contract = ctx.contract_addr();
+        let decoy_address = format!("{address_shaped_denom}.marker.account");
+        ctx.mock_restricted_marker_with_address(
+            &address_shaped_denom,
+            &decoy_address,
+            &contributor,
+            "1",
+            vec![contract_access(
+                &contract,
+                vec![Access::Admin as i32, Access::Transfer as i32],
+            )],
+        );
+
+        let env = ctx.env.clone();
+        let contributor_info = ctx.contributor_info();
+        let err =
+            execute_submit_contribution(ctx.deps.as_mut(), env, contributor_info, 0, decoy_address)
+                .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomIsAddress { denom } if denom == address_shaped_denom
+        ));
+        assert!(PENDING_CONTRIBUTIONS
+            .may_load(&ctx.deps.storage, 0)
+            .unwrap()
+            .unwrap()
+            .marker_denom
+            .is_none());
+        assert!(PENDING_DENOMS
+            .may_load(&ctx.deps.storage, address_shaped_denom)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn grants_full_custody_permissions_when_contract_already_has_admin() {
         let mut ctx = TestCtx::new();
         seed_pending(&mut ctx, None);
