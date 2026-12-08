@@ -270,6 +270,45 @@ mod tests {
     }
 
     #[test]
+    fn rejects_address_shaped_pool_denom_before_creating_the_marker_upper_case() {
+        let mut ctx = TestCtx::new();
+
+        let env = ctx.env.clone();
+        let otc_info = ctx.otc_info();
+        let contributor_addr = ctx.contributor.to_string();
+        let address_denom = ctx
+            .deps
+            .api
+            .addr_make("address-shaped-denom")
+            .to_string()
+            .to_uppercase();
+
+        let err = execute_initiate_swap(
+            ctx.deps.as_mut(),
+            otc_info,
+            env,
+            address_denom.clone(),
+            3,
+            contributor_addr,
+            None,
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomIsAddress { denom } if denom == address_denom
+        ));
+        assert!(PENDING_SWAPS
+            .may_load(&ctx.deps.storage, 0)
+            .unwrap()
+            .is_none());
+        assert!(PENDING_DENOMS
+            .may_load(&ctx.deps.storage, address_denom)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn rejects_zero_coins() {
         let mut ctx = TestCtx::new();
 

@@ -151,6 +151,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_address_shaped_ldt_denom_upper_case() {
+        let mut deps = mock_provenance_dependencies();
+        let mut msg = base_msg(deps.api);
+        let address_denom = deps
+            .api
+            .addr_make("address-shaped-denom")
+            .to_string()
+            .to_uppercase();
+        msg.ldt_denom = address_denom.clone();
+
+        let err = instantiate_contract(deps.as_mut(), mock_env(), msg).unwrap_err();
+
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomIsAddress { denom } if denom == address_denom
+        ));
+        assert!(CONFIGURATION.may_load(&deps.storage).unwrap().is_none());
+    }
+
+    #[test]
     fn rejects_kind_too_long() {
         let mut deps = mock_provenance_dependencies();
         let mut msg = base_msg(deps.api);

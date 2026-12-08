@@ -59,6 +59,14 @@ pub enum ContractError {
         resolved_denom: String,
     },
 
+    /// Occurs when a denom-keyed marker query resolved a different marker account than the submitted one
+    #[error("Marker {denom} resolved to account {resolved_address}, expected {expected_address}")]
+    MarkerAddressMismatch {
+        denom: String,
+        expected_address: String,
+        resolved_address: String,
+    },
+
     /// Occurs when the contract does not hold the marker permissions required to take or keep custody
     #[error("Contract does not hold required marker access (Admin, Withdraw, Deposit, Transfer)")]
     InsufficientMarkerAccess,

@@ -228,8 +228,11 @@ pub fn get_single_denom_holder(
 /// Marker queries try `AccAddressFromBech32` before denom. A denom that parses as
 /// an account address can therefore resolve a different marker than denom-only
 /// messages. Refuse those denoms at submit so they are never persisted.
+///
+/// Bech32 parsing accepts an all-upper-case address, but `addr_validate` only
+/// accepts the normalised lower-case form, so check the lower-cased denom.
 pub fn require_denom_not_address(deps: Deps, denom: &str) -> Result<(), ContractError> {
-    if deps.api.addr_validate(denom).is_ok() {
+    if deps.api.addr_validate(&denom.to_ascii_lowercase()).is_ok() {
         return Err(ContractError::MarkerDenomIsAddress {
             denom: denom.to_string(),
         });
@@ -314,7 +317,29 @@ pub fn resolve_marker_holding(
 
     require_denom_not_address(deps, &marker.denom)?;
 
+    // Every later step looks the marker up by its stored denom. Prove now that a
+    // denom-keyed lookup returns this same marker, so an unresolvable denom is
+    // rejected before any pending state is written.
+    let marker_address = marker_account_address(&marker)?;
+    let (denom_marker, _) = resolve_stored_marker_holding(deps, marker.denom.clone())?;
+    let denom_marker_address = marker_account_address(&denom_marker)?;
+    if denom_marker_address != marker_address {
+        return Err(ContractError::MarkerAddressMismatch {
+            denom: marker.denom,
+            expected_address: marker_address,
+            resolved_address: denom_marker_address,
+        });
+    }
+
     Ok((marker, holding))
+}
+
+fn marker_account_address(marker: &MarkerAccount) -> Result<String, ContractError> {
+    marker
+        .base_account
+        .as_ref()
+        .map(|account| account.address.clone())
+        .ok_or_else(|| ContractError::MarkerQueryError("marker has no base account".to_string()))
 }
 
 /// TransferCoin only succeeds for Active Restricted markers. Reject anything else
@@ -506,6 +531,29 @@ mod tests {
     }
 
     #[test]
+    fn require_denom_not_address_rejects_upper_case_account_address() {
+        let ctx = crate::testing::TestCtx::new();
+        let addr = ctx
+            .deps
+            .api
+            .addr_make("address-shaped-denom")
+            .to_string()
+            .to_uppercase();
+        let err = require_denom_not_address(ctx.deps.as_ref(), &addr).unwrap_err();
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomIsAddress { denom } if denom == addr
+        ));
+    }
+
+    #[test]
+    fn require_denom_not_address_accepts_upper_case_ordinary_denom() {
+        let ctx = crate::testing::TestCtx::new();
+        require_denom_not_address(ctx.deps.as_ref(), "NHASH").unwrap();
+        require_denom_not_address(ctx.deps.as_ref(), "Pool.Marker-1").unwrap();
+    }
+
+    #[test]
     fn get_marker_by_denom_rejects_address_that_resolves_another_marker() {
         let mut ctx = crate::testing::TestCtx::new();
         let victim_address = ctx.deps.api.addr_make("victim-marker").to_string();
@@ -574,6 +622,92 @@ mod tests {
         assert!(matches!(
             err,
             ContractError::MarkerDenomIsAddress { denom } if denom == address_shaped_denom
+        ));
+    }
+
+    #[test]
+    fn resolve_marker_holding_rejects_address_shaped_denom_upper_case() {
+        let mut ctx = crate::testing::TestCtx::new();
+        let address_shaped_denom = ctx
+            .deps
+            .api
+            .addr_make("address-shaped-denom")
+            .to_string()
+            .to_uppercase();
+        ctx.mock_restricted_marker(&address_shaped_denom, "holder", "1", vec![]);
+
+        let err = match resolve_marker_holding(ctx.deps.as_ref(), address_shaped_denom.clone()) {
+            Err(err) => err,
+            Ok(_) => panic!("expected address-shaped denom to be rejected"),
+        };
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomIsAddress { denom } if denom == address_shaped_denom
+        ));
+    }
+
+    #[test]
+    fn resolve_marker_holding_rejects_denom_that_resolves_another_marker() {
+        let mut ctx = crate::testing::TestCtx::new();
+        // Submitted marker: looked up by its own address, its denom is "shadowed.denom".
+        ctx.mock_restricted_marker_with_address(
+            "shadowed.denom",
+            "submitted.marker.account",
+            "holder",
+            "1",
+            vec![],
+        );
+        // A second marker whose account address equals that denom. Marker queries try
+        // the address first, so a denom-keyed lookup of "shadowed.denom" lands here.
+        ctx.mock_restricted_marker_with_address(
+            "other.denom",
+            "shadowed.denom",
+            "holder",
+            "1",
+            vec![],
+        );
+
+        let err =
+            match resolve_marker_holding(ctx.deps.as_ref(), "submitted.marker.account".to_string())
+            {
+                Err(err) => err,
+                Ok(_) => panic!("expected an unresolvable denom to be rejected"),
+            };
+        assert!(matches!(
+            err,
+            ContractError::MarkerDenomResolutionMismatch {
+                requested_denom,
+                resolved_denom,
+            } if requested_denom == "shadowed.denom" && resolved_denom == "other.denom"
+        ));
+    }
+
+    #[test]
+    fn resolve_marker_holding_accepts_marker_by_denom_or_address() {
+        let mut ctx = crate::testing::TestCtx::new();
+        ctx.mock_restricted_marker(crate::testing::MARKER_DENOM, "holder", "1", vec![]);
+        let address = format!("{}.marker.account", crate::testing::MARKER_DENOM);
+
+        for id in [crate::testing::MARKER_DENOM.to_string(), address.clone()] {
+            let (marker, holding) = match resolve_marker_holding(ctx.deps.as_ref(), id) {
+                Ok(resolved) => resolved,
+                Err(err) => panic!("expected marker to resolve: {err}"),
+            };
+            assert_eq!(marker.denom, crate::testing::MARKER_DENOM);
+            assert_eq!(holding.denom, crate::testing::MARKER_DENOM);
+            assert_eq!(marker_account_address(&marker).unwrap(), address);
+        }
+    }
+
+    #[test]
+    fn marker_account_address_rejects_marker_without_base_account() {
+        let marker = MarkerAccount {
+            base_account: None,
+            ..Default::default()
+        };
+        assert!(matches!(
+            marker_account_address(&marker),
+            Err(ContractError::MarkerQueryError(_))
         ));
     }
 }
